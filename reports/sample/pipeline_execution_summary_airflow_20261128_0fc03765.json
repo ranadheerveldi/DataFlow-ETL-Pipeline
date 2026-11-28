@@ -1,0 +1,23 @@
+{
+  "dag_id": "dataflow_sales_etl_pipeline",
+  "run_id": "manual__2026-11-28T07:24:36.727806+00:00",
+  "generated_at": "2026-11-28T07:28:00.726329+00:00",
+  "batch_id": "airflow_20261128_0fc03765",
+  "audit_id": 3,
+  "run_number": 1,
+  "status": "SUCCESS",
+  "dq_status": "PASSED",
+  "total_source_rows": 541909,
+  "processed_records_count": 535303,
+  "inserted_records_count": 0,
+  "updated_records_count": 0,
+  "unchanged_records_count": 535303,
+  "rejected_records_count": 6606,
+  "dq_checks_passed": 15,
+  "dq_checks_failed": 0,
+  "valid_sales_count": 526052,
+  "cancellations_count": 9251,
+  "unidentified_customers_count": 133699,
+  "zero_unit_price_count": 1174,
+  "exact_duplicates_count": 5268
+}

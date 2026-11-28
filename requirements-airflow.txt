@@ -1,0 +1,8 @@
+# Production runtime dependencies installed inside Apache Airflow 2.9.3 (Python 3.11)
+# Installed with official Airflow 2.9.3 constraints to preserve SQLAlchemy 1.4.x compatibility.
+# Note: pytest is intentionally excluded from the production Airflow image.
+
+pandas==2.1.4
+pyarrow==16.1.0
+openpyxl==3.1.5
+python-dotenv==1.0.1

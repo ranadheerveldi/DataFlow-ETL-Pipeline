@@ -1,0 +1,40 @@
+
+
+
+# Environment and secrets
+.env
+.env.*
+!.env.example
+
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+
+# Logs
+logs/
+*.log
+
+# Generated data
+data/raw/
+data/processed/
+data/quarantine/
+
+# Generated temporary files
+*.tmp
+*.bak
+.DS_Store
+Thumbs.db
+
+# IDE
+.vscode/
+.idea/
+# Generated report files - keep selected examples only
+reports/*
+!reports/.gitkeep
+!reports/sample/
+
+# Keep Power BI project files
+!powerbi/

@@ -1,0 +1,132 @@
+# ==============================================================================
+# DataFlow ETL Pipeline - Docker Compose (Apache Airflow + Embedded PySpark)
+# Connects to the existing native Windows PostgreSQL 18.4 server:
+#   - airflow_db  (Airflow metadata)
+#   - dataflow_dw (DataFlow analytics warehouse)
+# ==============================================================================
+
+x-airflow-common: &airflow-common
+  build:
+    context: .
+    dockerfile: Dockerfile
+  image: dataflow-airflow:2.9.3-py311
+  env_file:
+    - .env
+  environment: &airflow-common-env
+    DATAFLOW_ENV: ${DATAFLOW_ENV:-production}
+    LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    PYTHONPATH: /opt/airflow/dataflow
+    RAW_DATA_DIR: /opt/airflow/dataflow/data/raw
+    PROCESSED_DATA_DIR: /opt/airflow/dataflow/data/processed
+    QUARANTINE_DATA_DIR: /opt/airflow/dataflow/data/quarantine
+    REPORTS_DIR: /opt/airflow/dataflow/reports
+    LOGS_DIR: /opt/airflow/dataflow/logs
+    # Conservative embedded Spark settings for 7.42 GiB Docker VM
+    SPARK_APP_NAME: ${SPARK_APP_NAME:-DataFlow_Sales_ETL}
+    SPARK_MASTER: local[2]
+    SPARK_DRIVER_MEMORY: 1536m
+    SPARK_SHUFFLE_PARTITIONS: "4"
+    # Native Windows PostgreSQL routing from container
+    WAREHOUSE_DB_HOST: host.docker.internal
+    WAREHOUSE_DB_PORT: ${WAREHOUSE_DB_PORT:-5432}
+    WAREHOUSE_DB_NAME: ${WAREHOUSE_DB_NAME:-dataflow_dw}
+    WAREHOUSE_DB_USER: ${WAREHOUSE_DB_USER:-dataflow_user}
+    WAREHOUSE_DB_PASSWORD: ${WAREHOUSE_DB_PASSWORD:?Set WAREHOUSE_DB_PASSWORD in .env}
+    WAREHOUSE_DB_SCHEMA: ${WAREHOUSE_DB_SCHEMA:-public}
+    AIRFLOW_DB_HOST: host.docker.internal
+    AIRFLOW_DB_PORT: ${AIRFLOW_DB_PORT:-5432}
+    AIRFLOW_DB_NAME: ${AIRFLOW_DB_NAME:-airflow_db}
+    AIRFLOW_DB_USER: ${AIRFLOW_DB_USER:-airflow_user}
+    AIRFLOW_DB_PASSWORD: ${AIRFLOW_DB_PASSWORD:?Set AIRFLOW_DB_PASSWORD in .env}
+    # Airflow core & executor settings (1 concurrent ETL task initially)
+    AIRFLOW__CORE__EXECUTOR: LocalExecutor
+    AIRFLOW__CORE__LOAD_EXAMPLES: "False"
+    AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: "False"
+    AIRFLOW__CORE__PARALLELISM: "2"
+    AIRFLOW__CORE__MAX_ACTIVE_TASKS_PER_DAG: "1"
+    AIRFLOW__CORE__MAX_ACTIVE_RUNS_PER_DAG: "1"
+    AIRFLOW__WEBSERVER__WORKERS: "2"
+    # Note: AIRFLOW__DATABASE__SQL_ALCHEMY_CONN and AIRFLOW_CONN_DATAFLOW_POSTGRES
+    # are URL-encoded at container startup by /opt/airflow/export_db_uris.sh.
+  volumes:
+    - ./airflow/dags:/opt/airflow/dags
+    - ./src:/opt/airflow/dataflow/src
+    - ./config:/opt/airflow/dataflow/config
+    - ./sql:/opt/airflow/dataflow/sql
+    - ./data:/opt/airflow/dataflow/data
+    - ./reports:/opt/airflow/dataflow/reports
+    - ./logs:/opt/airflow/dataflow/logs
+    - ./logs/airflow:/opt/airflow/logs
+
+services:
+  airflow-init:
+    <<: *airflow-common
+    container_name: dataflow_airflow_init
+    restart: "no"
+    mem_limit: 768m
+    cpus: 1.0
+    entrypoint: /bin/bash
+    command:
+      - -c
+      - |
+        set -euo pipefail
+        source /opt/airflow/export_db_uris.sh
+        airflow db migrate
+        if airflow users list -o json | python -c "import json, sys; users = json.load(sys.stdin); sys.exit(0 if any(u.get('username') == sys.argv[1] for u in users) else 1)" "$${AIRFLOW_ADMIN_USER}"; then
+          echo "Airflow admin user '$${AIRFLOW_ADMIN_USER}' already exists."
+        else
+          airflow users create \
+            --username "$${AIRFLOW_ADMIN_USER}" \
+            --firstname DataFlow \
+            --lastname Admin \
+            --role Admin \
+            --email "$${AIRFLOW_ADMIN_EMAIL}" \
+            --password "$${AIRFLOW_ADMIN_PASSWORD}"
+        fi
+    environment:
+      <<: *airflow-common-env
+      AIRFLOW_ADMIN_USER: ${AIRFLOW_ADMIN_USER:?Set AIRFLOW_ADMIN_USER in .env}
+      AIRFLOW_ADMIN_PASSWORD: ${AIRFLOW_ADMIN_PASSWORD:?Set AIRFLOW_ADMIN_PASSWORD in .env}
+      AIRFLOW_ADMIN_EMAIL: ${AIRFLOW_ADMIN_EMAIL:?Set AIRFLOW_ADMIN_EMAIL in .env}
+
+  airflow-webserver:
+    <<: *airflow-common
+    container_name: dataflow_airflow_webserver
+    restart: unless-stopped
+    mem_limit: 1280m
+    cpus: 1.0
+    command: webserver
+    ports:
+      - "127.0.0.1:8080:8080"
+    depends_on:
+      airflow-init:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "http://localhost:8080/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 40s
+
+  airflow-scheduler:
+    <<: *airflow-common
+    container_name: dataflow_airflow_scheduler
+    restart: unless-stopped
+    mem_limit: 3584m
+    cpus: 3.0
+    command: scheduler
+    depends_on:
+      airflow-init:
+        condition: service_completed_successfully
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "bash",
+          "-c",
+          "source /opt/airflow/export_db_uris.sh && airflow jobs check --job-type SchedulerJob --hostname \"$${HOSTNAME}\"",
+        ]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 40s

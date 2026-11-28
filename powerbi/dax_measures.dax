@@ -1,0 +1,237 @@
+// ==============================================================================
+// DataFlow Power BI Dashboard - DAX Measure Library
+// Model Tables:
+//   - fact_sales_transactions
+//   - dim_products  (product_key -> fact_sales_transactions[product_key], 1:*)
+//   - dim_customers (customer_key -> fact_sales_transactions[customer_key], 1:*, NULLs preserved)
+//   - dim_date      (date_key -> fact_sales_transactions[date_key], 1:*, Marked as Date Table)
+//   - pipeline_audit_summary (standalone governance table)
+// ==============================================================================
+
+// ------------------------------------------------------------------------------
+// 01. Core Financial KPIs
+// ------------------------------------------------------------------------------
+
+Gross Sales =
+CALCULATE(
+    SUM(fact_sales_transactions[total_amount]),
+    fact_sales_transactions[transaction_type] = "SALE"
+)
+
+Total Refunds =
+ABS(
+    CALCULATE(
+        SUM(fact_sales_transactions[total_amount]),
+        fact_sales_transactions[transaction_type] = "CANCELLATION"
+    )
+)
+
+Cancellation Impact =
+CALCULATE(
+    SUM(fact_sales_transactions[total_amount]),
+    fact_sales_transactions[transaction_type] = "CANCELLATION"
+)
+
+Net Revenue =
+SUM(fact_sales_transactions[total_amount])
+
+Refund Rate % =
+DIVIDE([Total Refunds], [Gross Sales], 0)
+
+// ------------------------------------------------------------------------------
+// 02. Volume, Invoice & Order Metrics
+// ------------------------------------------------------------------------------
+
+Total Line Items =
+COUNTROWS(fact_sales_transactions)
+
+Sale Line Items =
+CALCULATE(
+    COUNTROWS(fact_sales_transactions),
+    fact_sales_transactions[transaction_type] = "SALE"
+)
+
+Cancellation Line Items =
+CALCULATE(
+    COUNTROWS(fact_sales_transactions),
+    fact_sales_transactions[transaction_type] = "CANCELLATION"
+)
+
+Total Sale Invoices =
+CALCULATE(
+    DISTINCTCOUNT(fact_sales_transactions[invoice_no]),
+    fact_sales_transactions[transaction_type] = "SALE"
+)
+
+Total Cancellation Invoices =
+CALCULATE(
+    DISTINCTCOUNT(fact_sales_transactions[invoice_no]),
+    fact_sales_transactions[transaction_type] = "CANCELLATION"
+)
+
+Average Order Value (AOV) =
+DIVIDE([Gross Sales], [Total Sale Invoices], 0)
+
+Gross Units Sold =
+CALCULATE(
+    SUM(fact_sales_transactions[quantity]),
+    fact_sales_transactions[transaction_type] = "SALE"
+)
+
+Cancelled Units =
+ABS(
+    CALCULATE(
+        SUM(fact_sales_transactions[quantity]),
+        fact_sales_transactions[transaction_type] = "CANCELLATION"
+    )
+)
+
+Net Units Sold =
+SUM(fact_sales_transactions[quantity])
+
+Net Revenue Share % =
+VAR CurrentNet = [Net Revenue]
+VAR AllNet =
+    CALCULATE(
+        [Net Revenue],
+        ALLSELECTED(fact_sales_transactions),
+        ALLSELECTED(dim_products),
+        ALLSELECTED(dim_customers),
+        ALLSELECTED(dim_date)
+    )
+RETURN
+    DIVIDE(CurrentNet, AllNet, 0)
+
+// ------------------------------------------------------------------------------
+// 03. Time Intelligence & Partial-Month Safeguards
+// ------------------------------------------------------------------------------
+
+Prior Month Net Revenue =
+CALCULATE(
+    [Net Revenue],
+    DATEADD(dim_date[date_key], -1, MONTH)
+)
+
+MoM Net Revenue Change =
+VAR PrevRev = [Prior Month Net Revenue]
+RETURN
+    IF(ISBLANK(PrevRev), BLANK(), [Net Revenue] - PrevRev)
+
+MoM Net Revenue Growth % =
+VAR PrevRev = [Prior Month Net Revenue]
+RETURN
+    IF(ISBLANK(PrevRev), BLANK(), DIVIDE([Net Revenue] - PrevRev, PrevRev, BLANK()))
+
+MoM Net Revenue Growth % (Full Months Only) =
+IF(
+    SELECTEDVALUE(dim_date[is_partial_month], FALSE()) = TRUE(),
+    BLANK(),
+    [MoM Net Revenue Growth %]
+)
+
+Rolling 7D Avg Net Revenue =
+VAR MaxVisibleDate = MAX(dim_date[date_key])
+RETURN
+    AVERAGEX(
+        DATESINPERIOD(dim_date[date_key], MaxVisibleDate, -7, DAY),
+        [Net Revenue]
+    )
+
+Partial Month Warning Note =
+VAR HasPartialDec =
+    CALCULATE(
+        COUNTROWS(dim_date),
+        dim_date[is_partial_month] = TRUE(),
+        FILTER(
+            VALUES(dim_date[date_key]),
+            [Total Line Items] > 0
+        )
+    ) > 0
+RETURN
+    IF(
+        HasPartialDec,
+        "Note: Dec 2011 contains partial data (Dec 1-9, 2011 only). Compare full months (Dec 2010-Nov 2011) for MoM trends.",
+        ""
+    )
+
+// ------------------------------------------------------------------------------
+// 04. Product & Merchandise Analytics
+// ------------------------------------------------------------------------------
+
+Merchandise Net Revenue =
+CALCULATE(
+    [Net Revenue],
+    dim_products[is_merchandise] = TRUE()
+)
+
+Merchandise Net Units Sold =
+CALCULATE(
+    [Net Units Sold],
+    dim_products[is_merchandise] = TRUE()
+)
+
+Non-Merchandise Net Impact =
+CALCULATE(
+    [Net Revenue],
+    dim_products[is_merchandise] = FALSE()
+)
+
+Product Net Revenue Rank (Merchandise) =
+IF(
+    SELECTEDVALUE(dim_products[is_merchandise]) = TRUE(),
+    RANKX(
+        FILTER(ALLSELECTED(dim_products), dim_products[is_merchandise] = TRUE()),
+        [Net Revenue],
+        ,
+        DESC,
+        DENSE
+    ),
+    BLANK()
+)
+
+Product Units Rank (Merchandise) =
+IF(
+    SELECTEDVALUE(dim_products[is_merchandise]) = TRUE(),
+    RANKX(
+        FILTER(ALLSELECTED(dim_products), dim_products[is_merchandise] = TRUE()),
+        [Net Units Sold],
+        ,
+        DESC,
+        DENSE
+    ),
+    BLANK()
+)
+
+// ------------------------------------------------------------------------------
+// 05. Customer & Business Exception Analytics
+// ------------------------------------------------------------------------------
+
+Identified Customer Count =
+CALCULATE(
+    DISTINCTCOUNT(fact_sales_transactions[customer_key]),
+    fact_sales_transactions[is_unidentified_customer] = FALSE()
+)
+
+Identified Customer Net Revenue =
+CALCULATE(
+    [Net Revenue],
+    fact_sales_transactions[is_unidentified_customer] = FALSE()
+)
+
+Unidentified Customer Net Revenue =
+CALCULATE(
+    [Net Revenue],
+    fact_sales_transactions[is_unidentified_customer] = TRUE()
+)
+
+Unidentified Revenue Share % =
+DIVIDE([Unidentified Customer Net Revenue], [Net Revenue], 0)
+
+// Note: Use fact_sales_transactions[customer_segment] (materialized in Power Query)
+// for visual axes/legends (Donut Chart / Slicers).
+
+Zero Unit Price Line Items =
+CALCULATE(
+    COUNTROWS(fact_sales_transactions),
+    fact_sales_transactions[is_zero_unit_price] = TRUE()
+)
